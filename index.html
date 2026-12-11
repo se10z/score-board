@@ -141,6 +141,10 @@ body.out #authPanel{grid-column:2;grid-row:1;margin:0;max-width:none;box-shadow:
 .legend i{display:inline-block;vertical-align:middle;margin-right:6px}
 .empty{background:var(--paper);border:1px dashed var(--line);border-radius:14px;padding:28px;text-align:center;color:var(--mute)}
 .foot{display:flex;flex-wrap:wrap;gap:10px;margin-top:24px}
+.imp{border-top:1px dashed var(--line);padding-top:12px;margin-top:4px}
+.imp summary{cursor:pointer;font-weight:700;font-size:15px;min-height:32px;display:flex;align-items:center}
+.imp .in{display:grid;gap:10px;margin-top:8px}
+.imp select{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--paper);color:var(--ink);padding:0 10px;width:100%}
 </style>
 <main class="band hide" id="mainBand">
   <div class="wrap main">
@@ -159,6 +163,17 @@ body.out #authPanel{grid-column:2;grid-row:1;margin:0;max-width:none;box-shadow:
       <div class="row2"><button type="button" id="fCancel" class="hide">취소</button><button class="pri" id="fSave" type="submit">저장</button></div>
       <button type="button" id="fDel" class="hide" style="color:var(--red)">이 과목 삭제</button>
       <p class="msg" id="fMsg" aria-live="polite"></p>
+      <details class="imp hide" id="imp">
+        <summary>다른 그룹에서 가져오기</summary>
+        <div class="in">
+          <p class="msg">다른 그룹에 적은 내 점수를 이 그룹으로 복사해요. 같은 시험·과목이 있으면 가져온 값으로 덮어써요.</p>
+          <label>가져올 그룹<select id="iGroup"></select></label>
+          <label>가져올 시험<select id="iExam"></select></label>
+          <p class="msg" id="iInfo"></p>
+          <button type="button" id="iGo">가져오기</button>
+          <p class="msg" id="iMsg" aria-live="polite"></p>
+        </div>
+      </details>
     </form>
 
     <section>
@@ -193,7 +208,7 @@ const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 const warn=t=>{$('chips').innerHTML='<span class="msg" style="color:#ffd9d4">'+esc(t)+'</span>'};
 
 let fs=null,me=null,groups={},myMembers=[],cur=null,members=[],entries=[],exam=lsGet('sb.exam')||'',editId=null;
-let unM=null,unE=null,unX=null,unMine=null,examDates={};
+let unM=null,unE=null,unX=null,unMine=null,unAll=null,examDates={},myAll=[];
 
 /* Firestore 래퍼: 경로 문자열로 문서/컬렉션을 다룸 */
 const db={
@@ -270,6 +285,7 @@ const today=()=>{const t=new Date();return t.getFullYear()+'-'+String(t.getMonth
 const avg=a=>{a=a.filter(v=>v!=null);return a.length?a.reduce((x,y)=>x+y,0)/a.length:null};
 
 function render(){
+  renderImp();
   const ex=exams();
   $('examList').innerHTML=ex.map(x=>`<option value="${esc(x)}">`).join('');
   if(!ex.includes(exam))exam=ex[0]||'';
@@ -307,6 +323,54 @@ function render(){
   if(!ex.length)$('cards').insertAdjacentHTML('afterbegin','<div class="empty" style="grid-column:1/-1">아직 아무도 점수를 안 적었어요. 첫 목표를 걸어 보세요!</div>');
   for(const b of $('cards').querySelectorAll('[data-e]'))b.onclick=()=>edit(b.dataset.e);
 }
+
+/* 다른 그룹에서 가져오기 */
+let impArm=false;
+function renderImp(){
+  if(!cur){$('imp').classList.add('hide');return}
+  const gs=[...new Set(myAll.filter(e=>e.group!==cur&&groups[e.group]&&myMembers.some(m=>m.group===e.group)).map(e=>e.group))];
+  $('imp').classList.toggle('hide',!gs.length);
+  if(!gs.length)return;
+  const gSel=$('iGroup'),prevG=gSel.value;
+  gSel.innerHTML=gs.map(g=>`<option value="${esc(g)}">${esc(groups[g].name)}</option>`).join('');
+  if(gs.includes(prevG))gSel.value=prevG;
+  const exs=[...new Set(myAll.filter(e=>e.group===gSel.value).sort((a,b)=>(b.at||0)-(a.at||0)).map(e=>e.exam))];
+  const eSel=$('iExam'),prevE=eSel.value;
+  eSel.innerHTML=exs.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');
+  if(exs.includes(prevE))eSel.value=prevE;
+  impInfo();
+}
+function impPlan(){
+  const src=myAll.filter(e=>e.group===$('iGroup').value&&e.exam===$('iExam').value);
+  const over=src.filter(e=>entries.some(x=>x.uid===me&&x.exam===e.exam&&x.subject===e.subject)).length;
+  return{src,over};
+}
+function impInfo(){
+  const {src,over}=impPlan();
+  $('iInfo').textContent=src.length?`${src.map(e=>e.subject).join(', ')} · ${src.length}과목`+(over?` (그중 ${over}과목은 덮어써요)`:''):'';
+  impArm=false;$('iGo').textContent='가져오기';
+}
+$('iGroup').onchange=()=>{$('iExam').value='';renderImp()};
+$('iExam').onchange=impInfo;
+$('iGo').onclick=async()=>{
+  const {src,over}=impPlan();if(!src.length||!cur)return;
+  if(over&&!impArm){impArm=true;$('iGo').textContent=`${over}과목 덮어쓰기, 한 번 더 누르기`;return}
+  impArm=false;$('iGo').disabled=true;$('iMsg').textContent='가져오는 중…';
+  const srcG=$('iGroup').value,ex=$('iExam').value;
+  try{
+    for(const e of src){
+      const old=entries.find(x=>x.uid===me&&x.exam===e.exam&&x.subject===e.subject);
+      await db.doc('entries/'+(old?old.id:rid())).set({group:cur,uid:me,exam:e.exam,subject:e.subject,goal:e.goal??null,expected:e.expected??null,actual:e.actual??null,at:old?old.at:Date.now()});
+    }
+    if(!examDates[ex]){
+      try{const d=await db.doc('exams/'+srcG+'_'+encodeURIComponent(ex).slice(0,200)).get();
+        if(d.exists&&d.data().date)await db.doc('exams/'+cur+'_'+encodeURIComponent(ex).slice(0,200)).set({group:cur,name:ex,date:d.data().date,by:me});}catch(e){}
+    }
+    exam=ex;lsSet('sb.exam',ex);
+    $('iMsg').textContent=`${src.length}과목을 가져왔어요!`;
+  }catch(e){$('iMsg').textContent='가져오지 못했어요. 인터넷 연결을 확인해 주세요.'}
+  $('iGo').disabled=false;$('iGo').textContent='가져오기';
+};
 
 function resetForm(){
   editId=null;$('fTitle').textContent='내 점수 적기';
@@ -401,7 +465,7 @@ $('leaveBtn').onclick=async()=>{
 const toEmail=id=>'u'+[...new TextEncoder().encode(id.trim().toLowerCase())].map(b=>b.toString(16).padStart(2,'0')).join('')+'@scoreboard.app';
 const toPw=pin=>'sb-'+pin+'-pin';
 function resetAll(){
-  unMine&&unMine();unM&&unM();unE&&unE();unX&&unX();
+  unMine&&unMine();unM&&unM();unE&&unE();unX&&unX();unAll&&unAll();myAll=[];
   me=null;cur=null;groups={};myMembers=[];members=[];entries=[];examDates={};
   $('ghead').classList.add('hide');$('mainBand').classList.add('hide');$('newPanel').classList.add('hide');
 }
@@ -421,6 +485,7 @@ if(!firebaseConfig||!firebaseConfig.apiKey||firebaseConfig.apiKey.startsWith('�
       $('authPanel').classList.add('hide');document.body.classList.remove('out');
       $('chips').innerHTML='<span class="msg" style="color:#c9d6cc">불러오는 중…</span>';
       loadMine();
+      unAll=db.collection('entries').where('uid','==',me).onSnapshot(s=>{myAll=s.docs.map(d=>({id:d.id,...d.data()}));renderImp()});
     }else{
       resetAll();$('chips').innerHTML='';$('authPanel').classList.remove('hide');document.body.classList.add('out');
     }
